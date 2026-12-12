@@ -1,0 +1,212 @@
+import csv, os, random, sys, time
+from datetime import datetime, timedelta
+import matplotlib.pyplot as plt
+
+sys.setrecursionlimit(200000)
+
+# ==============================================================================
+# 1. CẤU TRÚC DỮ LIỆU TỰ CÀI ĐẶT (TỐI GIẢN)
+# ==============================================================================
+
+class Node:  # Dùng chung cho cả Danh sách móc nối (Lịch sử) và Hàng đợi (Đặt trước)
+    def __init__(self, data, extra=""):
+        self.data = data      # Mã sách (nếu là lịch sử) hoặc Mã độc giả (nếu là hàng đợi)
+        self.extra = extra    # "Ngày mượn -> Ngày trả"
+        self.next = None
+
+class Queue:  # Hàng đợi đặt trước
+    def __init__(self):
+        self.front = self.rear = None
+        self.size = 0
+
+    def enqueue(self, reader_id):
+        node = Node(reader_id)
+        if not self.rear: self.front = self.rear = node
+        else: self.rear.next = node; self.rear = node
+        self.size += 1
+
+    def dequeue(self):
+        if not self.front: return None
+        val = self.front.data
+        self.front = self.front.next
+        if not self.front: self.rear = None
+        self.size -= 1
+        return val
+
+class Book:
+    def __init__(self, bid, title, author, copies):
+        self.bid, self.title, self.author = bid, title, author
+        self.total = self.avail = int(copies)
+        self.borrows = 0
+        self.waitlist = Queue()
+
+class BSTNode:
+    def __init__(self, book):
+        self.book, self.left, self.right = book, None, None
+
+class BookBST:
+    def __init__(self):
+        self.root = None
+
+    def insert(self, book):
+        def _ins(n):
+            if not n: return BSTNode(book)
+            if book.bid < n.book.bid: n.left = _ins(n.left)
+            elif book.bid > n.book.bid: n.right = _ins(n.right)
+            return n
+        self.root = _ins(self.root)
+
+    def search(self, bid):
+        n = self.root
+        while n:
+            if bid == n.book.bid: return n.book
+            n = n.left if bid < n.book.bid else n.right
+        return None
+
+    def delete(self, bid):
+        def _del(n, k):
+            if not n: return None
+            if k < n.book.bid: n.left = _del(n.left, k)
+            elif k > n.book.bid: n.right = _del(n.right, k)
+            else:
+                if not n.left: return n.right
+                if not n.right: return n.left
+                m = n.right
+                while m.left: m = m.left
+                n.book, n.right = m.book, _del(n.right, m.book.bid)
+            return n
+        self.root = _del(self.root, bid)
+
+    def inorder(self, n=None, res=None):  # Đệ quy duyệt giữa -> mảng tăng dần theo mã
+        if res is None: res, n = [], self.root
+        if n:
+            self.inorder(n.left, res)
+            res.append(n.book)
+            self.inorder(n.right, res)
+        return res
+
+    def count_avail(self, n="INIT"):  # Đệ quy đếm sách còn bản
+        if n == "INIT": n = self.root
+        if not n: return 0
+        return (1 if n.book.avail > 0 else 0) + self.count_avail(n.left) + self.count_avail(n.right)
+
+# ==============================================================================
+# 2. THUẬT TOÁN TÌM KIẾM & SẮP XẾP TỰ CÀI ĐẶT
+# ==============================================================================
+
+def linear_search(arr, bid):
+    for b in arr:
+        if b.bid == bid: return b
+    return None
+
+def binary_search(arr, bid):
+    l, r = 0, len(arr) - 1
+    while l <= r:
+        m = (l + r) // 2
+        if arr[m].bid == bid: return arr[m]
+        l, r = (m + 1, r) if arr[m].bid < bid else (l, m - 1)
+    return None
+
+def quick_sort(arr, key_fn, rev=False):
+    if len(arr) <= 1: return arr
+    p = key_fn(arr[len(arr) // 2])
+    lt = [x for x in arr if (key_fn(x) > p if rev else key_fn(x) < p)]
+    eq = [x for x in arr if key_fn(x) == p]
+    gt = [x for x in arr if (key_fn(x) < p if rev else key_fn(x) > p)]
+    return quick_sort(lt, key_fn, rev) + eq + quick_sort(gt, key_fn, rev)
+
+# ==============================================================================
+# 3. SINH DỮ LIỆU & QUẢN LÝ NGHIỆP VỤ
+# ==============================================================================
+
+def gen_csv(n=1000, seed=42, folder="data"):
+    os.makedirs(folder, exist_ok=True)
+    random.seed(seed)
+    bids = [f"B{i:06d}" for i in range(1, n + 1)]
+    random.shuffle(bids)
+    rids = [f"R{i:06d}" for i in range(1, max(10, n // 2) + 1)]
+
+    with open(f"{folder}/books.csv", "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f); w.writerow(["bid", "title", "author", "copies"])
+        for b in bids: w.writerow([b, f"Sách {random.choice(['Toán', 'Tin', 'Lý', 'Python'])} {random.randint(1,50)}", f"TG {random.randint(1,99)}", random.randint(1, 5)])
+
+    with open(f"{folder}/readers.csv", "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f); w.writerow(["rid", "name"])
+        for r in rids: w.writerow([r, f"Độc giả {r}"])
+
+    base = datetime(2026, 1, 1)
+    with open(f"{folder}/borrows.csv", "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f); w.writerow(["rid", "bid", "b_date", "r_date"])
+        for _ in range(3 * n):
+            d1 = base + timedelta(days=random.randint(0, 330))
+            d2 = (d1 + timedelta(days=random.randint(1, 14))).strftime("%Y-%m-%d") if random.random() < 0.8 else ""
+            w.writerow([random.choice(rids), random.choice(bids), d1.strftime("%Y-%m-%d"), d2])
+
+class Library:
+    def __init__(self):
+        self.bst, self.arr, self.sorted_arr = BookBST(), [], []
+        self.readers = []       # Mỗi phần tử: [rid, name, head_node_lịch_sử]
+        self.monthly = [0] * 12
+        self.q_lens = []
+
+    def load(self, folder="data"):
+        self.__init__()
+        for r in csv.DictReader(open(f"{folder}/books.csv", encoding="utf-8")):
+            b = Book(r["bid"], r["title"], r["author"], r["copies"])
+            self.bst.insert(b); self.arr.append(b)
+        self.sorted_arr = self.bst.inorder()
+
+        for r in csv.DictReader(open(f"{folder}/readers.csv", encoding="utf-8")):
+            self.readers.append([r["rid"], r["name"], None])
+
+        for r in csv.DictReader(open(f"{folder}/borrows.csv", encoding="utf-8")):
+            self.monthly[int(r["b_date"].split("-")[1]) - 1] += 1
+            self.borrow(r["rid"], r["bid"], r["b_date"], True)
+            if r["r_date"]: self.return_book(r["rid"], r["bid"], r["r_date"], True)
+
+    def get_reader(self, rid):
+        l, r = 0, len(self.readers) - 1
+        while l <= r:
+            m = (l + r) // 2
+            if self.readers[m][0] == rid: return self.readers[m]
+            l, r = (m + 1, r) if self.readers[m][0] < rid else (l, m - 1)
+        return None
+
+    def borrow(self, rid, bid, date="2026-12-12", silent=False):
+        b, r = self.bst.search(bid), self.get_reader(rid)
+        if not b or not r: return
+        if b.avail > 0:
+            b.avail -= 1; b.borrows += 1
+            node = Node(bid, f"{date} -> Đang mượn"); node.next = r[2]; r[2] = node
+            if not silent: print(f"Mượn thành công '{b.title}'. Còn: {b.avail}")
+        else:
+            b.waitlist.enqueue(rid)
+            if not silent: print(f"Hết sách! {rid} vào hàng đợi vị trí {b.waitlist.size}")
+        if random.random() < 0.05: self.q_lens.append(sum(x.waitlist.size for x in self.arr))
+
+    def return_book(self, rid, bid, date="2026-12-12", silent=False):
+        b, r = self.bst.search(bid), self.get_reader(rid)
+        if not b or not r: return
+        curr = r[2]
+        while curr:
+            if curr.data == bid and "Đang mượn" in curr.extra:
+                curr.extra = curr.extra.replace("Đang mượn", date); break
+            curr = curr.next
+
+        nxt = b.waitlist.dequeue()
+        if nxt:
+            b.borrows += 1
+            nr = self.get_reader(nxt)
+            if nr: node = Node(bid, f"{date} -> Đang mượn"); node.next = nr[2]; nr[2] = node
+            if not silent: print(f"Đã trả. Chuyển ngay cho người đặt trước: {nxt}")
+        else:
+            b.avail += 1
+            if not silent: print(f"Trả thành công. Còn: {b.avail}")
+
+# ==============================================================================
+# 4. THỰC NGHIỆM & VẼ 4 BIỂU ĐỒ
+# ==============================================================================
+
+def run_charts(lib):
+    sizes = [1000, 2000, 4000, 8000, 16000]
+    t1, t2, t3 = [], [], []
